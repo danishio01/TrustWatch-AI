@@ -1,0 +1,447 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  STUDENT
+  TEACHER
+  ADMIN
+}
+
+enum ExamStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  LIVE
+  IN_PROGRESS
+  UNDER_REVIEW
+  COMPLETED
+  ARCHIVED
+}
+
+enum QuestionType {
+  MCQ
+  MULTI_SELECT
+  SHORT_ANSWER
+  DESCRIPTIVE
+}
+
+enum DifficultyLevel {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum AttemptStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  PAUSED
+  SUBMITTED
+  FORCE_SUBMITTED
+}
+
+enum RiskLevel {
+  NORMAL
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum EventSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum InterventionAction {
+  WARN
+  PAUSE
+  RESUME
+  FORCE_SUBMIT
+}
+
+enum EvaluationStatus {
+  PENDING
+  AI_GRADED
+  REVIEWED
+  AMENDED
+}
+
+enum PaperGenerationStatus {
+  QUEUED
+  PROCESSING
+  READY_FOR_REVIEW
+  APPROVED
+  PUBLISHED
+  FAILED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole @default(STUDENT)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  studentProfile         StudentProfile?
+  teacherProfile         TeacherProfile?
+  examinations           Examination[]
+  attempts               ExaminationAttempt[]
+  interventions          Intervention[]
+  evaluationsReviewed    Evaluation[]            @relation("TeacherEvaluations")
+  evaluationAmendments   EvaluationAmendment[]   @relation("TeacherAmendments")
+  uploadedStudyMaterials UploadedStudyMaterial[]
+  generatedPapers        GeneratedQuestionPaper[]
+  auditLogs              AuditLog[]
+
+  @@index([role])
+  @@index([isActive])
+}
+
+model StudentProfile {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  usn        String   @unique
+  department String
+  semester   String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TeacherProfile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  employeeId  String   @unique
+  department  String
+  designation String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Examination {
+  id               String     @id @default(cuid())
+  code             String
+  title            String
+  description      String?
+  instructions     String?
+  teacherId        String
+  durationMinutes  Int
+  startsAt         DateTime
+  endsAt           DateTime
+  status           ExamStatus @default(DRAFT)
+  resultsPublished    Boolean    @default(false)
+  evaluationJobStatus String     @default("IDLE")
+  similarityThreshold Float      @default(0.65)
+  proctoringConfig    Json       @default("{}")
+  totalMarks       Int        @default(0)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  teacher         User                     @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  sections        ExaminationSection[]
+  questions       Question[]
+  attempts        ExaminationAttempt[]
+  studyMaterials  UploadedStudyMaterial[]
+  generatedPapers GeneratedQuestionPaper[]
+
+  @@index([teacherId, status])
+  @@index([startsAt, endsAt])
+  @@index([code])
+}
+
+model ExaminationSection {
+  id            String   @id @default(cuid())
+  examinationId String
+  title         String
+  instructions  String?
+  order         Int
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  examination Examination @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  questions   Question[]
+
+  @@unique([examinationId, order])
+  @@index([examinationId])
+}
+
+model Question {
+  id            String          @id @default(cuid())
+  examinationId String
+  sectionId     String?
+  type          QuestionType
+  prompt        String
+  maxMarks      Float
+  difficulty    DifficultyLevel @default(MEDIUM)
+  order         Int
+  explanation   String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  examination Examination         @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  section     ExaminationSection? @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  options     QuestionOption[]
+  answers     StudentAnswer[]
+  rubric      EvaluationRubric?
+
+  @@index([examinationId, order])
+  @@index([sectionId])
+}
+
+model QuestionOption {
+  id         String  @id @default(cuid())
+  questionId String
+  label      String
+  text       String
+  isCorrect  Boolean @default(false)
+  order      Int
+
+  question Question        @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  answers  StudentAnswer[]
+
+  @@unique([questionId, order])
+  @@index([questionId])
+}
+
+model ExaminationAttempt {
+  id            String        @id @default(cuid())
+  examinationId String
+  studentId     String
+  status        AttemptStatus @default(NOT_STARTED)
+  startedAt     DateTime?
+  submittedAt   DateTime?
+  totalScore    Float?
+  riskLevel     RiskLevel     @default(LOW)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  examination      Examination       @relation(fields: [examinationId], references: [id], onDelete: Cascade)
+  student          User              @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  answers          StudentAnswer[]
+  proctoringEvents ProctoringEvent[]
+  suspicionScore   SuspicionScore?
+  interventions    Intervention[]
+
+  @@unique([examinationId, studentId])
+  @@index([examinationId, status])
+  @@index([studentId])
+}
+
+model StudentAnswer {
+  id                String   @id @default(cuid())
+  attemptId         String
+  questionId        String
+  selectedOptionId  String?
+  selectedOptionIds String[] @default([])
+  textResponse      String?
+  autoScore         Float?
+  updatedAt         DateTime @updatedAt
+
+  attempt        ExaminationAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question       Question           @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  selectedOption QuestionOption?    @relation(fields: [selectedOptionId], references: [id], onDelete: SetNull)
+  evaluation     Evaluation?
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId])
+  @@index([questionId])
+}
+
+model ProctoringEvent {
+  id               String        @id @default(cuid())
+  attemptId        String
+  clientEventId    String?       @unique
+  type             String
+  severity         EventSeverity @default(LOW)
+  durationMs       Int?
+  confidence       Float?
+  snapshotKey      String?
+  metadata         Json          @default("{}")
+  occurredAt       DateTime      @default(now())
+  serverReceivedAt DateTime      @default(now())
+
+  attempt ExaminationAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([attemptId, occurredAt])
+  @@index([severity])
+}
+
+model SuspicionScore {
+  id                 String    @id @default(cuid())
+  attemptId          String    @unique
+  score              Float     @default(0)
+  riskLevel          RiskLevel @default(LOW)
+  eventCount         Int       @default(0)
+  algorithmVersion   String    @default("v1.0.0")
+  calculationDetails Json      @default("{}")
+  lastEventAt        DateTime?
+  updatedAt          DateTime  @updatedAt
+
+  attempt ExaminationAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([score])
+  @@index([riskLevel])
+}
+
+model Intervention {
+  id             String             @id @default(cuid())
+  attemptId      String
+  teacherId      String
+  action         InterventionAction
+  reason         String
+  idempotencyKey String?            @unique
+  createdAt      DateTime           @default(now())
+
+  attempt ExaminationAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  teacher User               @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+
+  @@index([attemptId, createdAt])
+  @@index([teacherId])
+}
+
+model EvaluationRubric {
+  id           String   @id @default(cuid())
+  questionId   String   @unique
+  criteria     Json
+  sampleAnswer String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+}
+
+model Evaluation {
+  id               String           @id @default(cuid())
+  answerId         String           @unique
+  evaluatorId      String?
+  aiScore          Float?
+  finalScore       Float?
+  confidence       Float?
+  needsHumanReview Boolean          @default(false)
+  aiFeedback       String?
+  teacherNotes     String?
+  rubricBreakdown  Json             @default("{}")
+  aiPayload        Json             @default("{}")
+  status           EvaluationStatus @default(PENDING)
+  approvedAt       DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  answer     StudentAnswer         @relation(fields: [answerId], references: [id], onDelete: Cascade)
+  evaluator  User?                 @relation("TeacherEvaluations", fields: [evaluatorId], references: [id], onDelete: SetNull)
+  amendments EvaluationAmendment[]
+
+  @@index([status])
+  @@index([evaluatorId])
+  @@index([needsHumanReview])
+}
+
+model EvaluationAmendment {
+  id             String   @id @default(cuid())
+  evaluationId   String
+  amendedById    String
+  originalScore  Float
+  correctedScore Float
+  reason         String
+  createdAt      DateTime @default(now())
+
+  evaluation Evaluation @relation(fields: [evaluationId], references: [id], onDelete: Cascade)
+  amendedBy  User       @relation("TeacherAmendments", fields: [amendedById], references: [id], onDelete: Restrict)
+
+  @@index([evaluationId, createdAt])
+  @@index([amendedById])
+}
+
+model SimilarityReport {
+  id               String   @id @default(cuid())
+  examinationId    String
+  questionId       String
+  attemptAId       String
+  attemptBId       String
+  lexicalScore     Float
+  semanticScore    Float
+  combinedScore    Float
+  matchingPassages Json     @default("[]")
+  explanation      String?
+  flagged          Boolean  @default(false)
+  thresholdUsed    Float    @default(0.65)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([examinationId, questionId, attemptAId, attemptBId])
+  @@index([examinationId, flagged])
+}
+
+model UploadedStudyMaterial {
+  id            String   @id @default(cuid())
+  teacherId     String
+  examinationId String?
+  title         String
+  fileName      String
+  mimeType      String
+  fileSizeBytes Int      @default(0)
+  storageKey    String
+  extractedText String?
+  createdAt     DateTime @default(now())
+
+  teacher         User                     @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  examination     Examination?             @relation(fields: [examinationId], references: [id], onDelete: SetNull)
+  generatedPapers GeneratedQuestionPaper[]
+
+  @@index([teacherId])
+  @@index([examinationId])
+}
+
+model GeneratedQuestionPaper {
+  id               String                @id @default(cuid())
+  teacherId        String
+  examinationId    String?
+  materialId       String?
+  jobId            String?               @unique
+  status           PaperGenerationStatus @default(QUEUED)
+  promptConfig     Json
+  generatedPayload Json                  @default("{}")
+  modelUsed        String                @default("")
+  errorMessage     String?
+  approvedAt       DateTime?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  teacher     User                   @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  examination Examination?           @relation(fields: [examinationId], references: [id], onDelete: SetNull)
+  material    UploadedStudyMaterial? @relation(fields: [materialId], references: [id], onDelete: SetNull)
+
+  @@index([teacherId, status])
+  @@index([examinationId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  targetType String
+  targetId   String?
+  ipAddress  String?
+  metadata   Json     @default("{}")
+  createdAt  DateTime @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([action, createdAt])
+}
